@@ -20,9 +20,13 @@ urlpatterns = [
     path('analytics/', analytics_views.analytics_dashboard, name='analytics_dashboard'),
     path('forecasting/', analytics_views.forecasting_dashboard, name='forecasting_dashboard'),
     path('budget/', analytics_views.budget_management, name='budget_management'),
+    path('budget/download/', analytics_views.download_budget_report, name='download_budget_report'),
     path('budget/create/', analytics_views.create_budget, name='create_budget'),
     path('budget/<int:budget_id>/edit/', analytics_views.edit_budget, name='edit_budget'),
     path('api/analytics/', analytics_views.api_analytics_data, name='api_analytics_data'),
+ 
+    path('archived-tickets/', views.view_archived_tickets, name='archived_tickets'),
+    path('archive-resolved/', views.archive_resolved_tickets, name='archive_resolved_tickets'),
     
     # User Management URLs
 

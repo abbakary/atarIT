@@ -4,11 +4,12 @@ from django.contrib.auth.decorators import login_required
 from django.contrib.auth.models import User
 from django.contrib import messages
 from django.http import JsonResponse, HttpResponse
-from django.db.models import Count, Q
+from django.db.models import Count, Q, Sum
 from django.utils import timezone
 from datetime import datetime, timedelta
 import json
 import csv
+from django.views.decorators.csrf import csrf_exempt
 from .notifications import send_ticket_notification
 
 from .models import Ticket, Category, UserProfile, TicketMessage, Budget
@@ -26,21 +27,39 @@ def login_view(request):
         login_type = request.POST.get('login_type', 'user')
         
         if login_type == 'admin':
-            email = request.POST.get('username')  # The form field is named 'username' but contains email
+            email = request.POST.get('username')
             password = request.POST.get('password')
             
             try:
-                # Find user by email
-                user = User.objects.get(email=email)
-                # Authenticate with username and password
+                users = User.objects.filter(email=email)
+                if not users.exists():
+                    messages.error(request, 'No user found with this email.')
+                    return redirect('login')
+                
+                if users.count() > 1:
+                    messages.error(request, 'Multiple accounts found with this email. Please contact support.')
+                    return redirect('login')
+                
+                user = users.first()
                 authenticated_user = authenticate(request, username=user.username, password=password)
                 
                 if authenticated_user:
-                    # Check if user is admin
                     try:
                         profile = authenticated_user.userprofile
                         if profile.is_admin:
                             login(request, authenticated_user)
+                            
+                            # Update all 'new' tickets to 'open' status
+                            new_tickets = Ticket.objects.filter(status='new')
+                            updated_count = new_tickets.update(status='open')
+                            
+                            pending_tickets = Ticket.objects.filter(status='open').count()
+                            if pending_tickets > 0:
+                                request.session['play_voice_notification'] = True
+                                request.session['pending_tickets_count'] = pending_tickets
+                            
+                            if updated_count > 0:
+                                messages.success(request, f"{updated_count} new tickets have been marked as open.")
                             return redirect('admin_dashboard')
                         else:
                             messages.error(request, 'You do not have admin privileges.')
@@ -64,21 +83,36 @@ def login_view(request):
     return render(request, 'tickets/login.html')
 
 
+@csrf_exempt
+@login_required
+def check_notification(request):
+    """API endpoint to check if voice notification should play"""
+    if request.user.is_authenticated and hasattr(request.user, 'userprofile') and request.user.userprofile.is_admin:
+        play_notification = request.session.pop('play_voice_notification', False)
+        pending_count = request.session.pop('pending_tickets_count', 0)
+        return JsonResponse({
+            'play_notification': play_notification,
+            'pending_count': pending_count,
+            'message': f"You have {pending_count} new ticket{'s' if pending_count != 1 else ''} waiting for review."
+        })
+    return JsonResponse({'play_notification': False})
+
+
 @login_required
 def user_dashboard(request):
-    """User dashboard with tickets and statistics"""
+    """User dashboard shows all user's tickets regardless of archive status"""
     user_tickets = Ticket.objects.filter(user=request.user)
     
-    # Statistics
     stats = {
         'total_tickets': user_tickets.count(),
+        'new_tickets': user_tickets.filter(status='new').count(),
         'open_tickets': user_tickets.filter(status='open').count(),
         'in_progress_tickets': user_tickets.filter(status='in_progress').count(),
         'resolved_tickets': user_tickets.filter(status='resolved').count(),
+        'unresolved_tickets': user_tickets.filter(status='unresolved').count(),
     }
     
-    # Recent tickets
-    recent_tickets = user_tickets[:5]
+    recent_tickets = user_tickets.order_by('-created_at')[:5]
     
     context = {
         'stats': stats,
@@ -91,221 +125,204 @@ def user_dashboard(request):
 
 @login_required
 def admin_dashboard(request):
-    """Admin dashboard with comprehensive statistics"""
+    """Main admin dashboard"""
     if not request.user.userprofile.is_admin:
         messages.error(request, 'Access denied. Admin privileges required.')
-        return redirect('login')
+        return redirect('user_dashboard')
 
-    # Get statistics
-    total_tickets = Ticket.objects.count()
-    open_tickets = Ticket.objects.filter(status='open').count()
-    in_progress_tickets = Ticket.objects.filter(status='in_progress').count()
-    resolved_tickets = Ticket.objects.filter(status='resolved').count()
+    # Get all tickets (including archived) for total count
+    all_tickets = Ticket.objects.all()
+    total_tickets = all_tickets.count()
     
-    # Priority statistics
-    priority_stats = {
-        'high': Ticket.objects.filter(priority='high', status__in=['open', 'in_progress']).count(),
-        'medium': Ticket.objects.filter(priority='medium', status__in=['open', 'in_progress']).count(),
-        'low': Ticket.objects.filter(priority='low', status__in=['open', 'in_progress']).count(),
-        'urgent': Ticket.objects.filter(priority='urgent', status__in=['open', 'in_progress']).count()
+    # Get non-archived tickets for active sections
+    active_tickets = Ticket.objects.filter(is_archived=False)
+    
+    # Calculate status counts for all tickets (including archived)
+    status_counts = {
+        'new': all_tickets.filter(status='new').count(),
+        'open': all_tickets.filter(status='open').count(),
+        'in_progress': all_tickets.filter(status='in_progress').count(),
+        'resolved': all_tickets.filter(status='resolved').count(),
+        'unresolved': all_tickets.filter(status='unresolved').count(),
     }
     
-    # Category statistics
+    # Get recent tickets (non-archived)
+    recent_tickets = active_tickets.order_by('-created_at')[:10]
+
+    # Get priority statistics (including archived)
+    priority_stats = {
+        'urgent': {
+            'total': all_tickets.filter(priority='urgent').count(),
+            'new': all_tickets.filter(priority='urgent', status='new').count(),
+            'open': all_tickets.filter(priority='urgent', status='open').count(),
+            'in_progress': all_tickets.filter(priority='urgent', status='in_progress').count(),
+            'resolved': all_tickets.filter(priority='urgent', status='resolved').count(),
+            'unresolved': all_tickets.filter(priority='urgent', status='unresolved').count()
+        },
+        'high': {
+            'total': all_tickets.filter(priority='high').count(),
+            'new': all_tickets.filter(priority='high', status='new').count(),
+            'open': all_tickets.filter(priority='high', status='open').count(),
+            'in_progress': all_tickets.filter(priority='high', status='in_progress').count(),
+            'resolved': all_tickets.filter(priority='high', status='resolved').count(),
+            'unresolved': all_tickets.filter(priority='high', status='unresolved').count()
+        },
+        'medium': {
+            'total': all_tickets.filter(priority='medium').count(),
+            'new': all_tickets.filter(priority='medium', status='new').count(),
+            'open': all_tickets.filter(priority='medium', status='open').count(),
+            'in_progress': all_tickets.filter(priority='medium', status='in_progress').count(),
+            'resolved': all_tickets.filter(priority='medium', status='resolved').count(),
+            'unresolved': all_tickets.filter(priority='medium', status='unresolved').count()
+        },
+        'low': {
+            'total': all_tickets.filter(priority='low').count(),
+            'new': all_tickets.filter(priority='low', status='new').count(),
+            'open': all_tickets.filter(priority='low', status='open').count(),
+            'in_progress': all_tickets.filter(priority='low', status='in_progress').count(),
+            'resolved': all_tickets.filter(priority='low', status='resolved').count(),
+            'unresolved': all_tickets.filter(priority='low', status='unresolved').count()
+        }
+    }
+
+    # Get category statistics (non-archived)
     category_stats = Category.objects.annotate(
-        ticket_count=Count('ticket')
-    ).order_by('-ticket_count')
-    
-    # Recent tickets
-    recent_tickets = Ticket.objects.select_related('user', 'category').order_by('-created_at')[:10]
-    
-    # Monthly ticket trends (last 6 months)
+        total_tickets=Count('tickets', filter=Q(tickets__is_archived=False)),
+        new_tickets=Count('tickets', filter=Q(tickets__status='new', tickets__is_archived=False)),
+        open_tickets=Count('tickets', filter=Q(tickets__status='open', tickets__is_archived=False)),
+        in_progress_tickets=Count('tickets', filter=Q(tickets__status='in_progress', tickets__is_archived=False)),
+        resolved_tickets=Count('tickets', filter=Q(tickets__status='resolved', tickets__is_archived=False)),
+        unresolved_tickets=Count('tickets', filter=Q(tickets__status='unresolved', tickets__is_archived=False))
+    ).order_by('-total_tickets')
+
+    # Get monthly ticket data (non-archived)
+    today = timezone.now().date()
     monthly_data = []
-    for i in range(6):
-        date = timezone.now() - timedelta(days=30*i)
-        month_tickets = Ticket.objects.filter(
+    for i in range(12):
+        date = today.replace(day=1) - timedelta(days=30*i)
+        month_tickets = active_tickets.filter(
             created_at__year=date.year,
             created_at__month=date.month
         ).count()
         monthly_data.append({
-            'month': date.strftime('%B'),
+            'month': date.strftime('%B %Y'),
             'count': month_tickets
         })
     monthly_data.reverse()
-    
-    # Budget information
-    budgets = Budget.objects.select_related('category').all()
-    
+
     context = {
         'total_tickets': total_tickets,
-        'open_tickets': open_tickets,
-        'in_progress_tickets': in_progress_tickets,
-        'resolved_tickets': resolved_tickets,
+        'open_tickets': status_counts['open'],
+        'in_progress_tickets': status_counts['in_progress'],
+        'resolved_tickets': status_counts['resolved'],
+        'unresolved_tickets': status_counts['unresolved'],
+        'new_tickets': status_counts['new'],
+        'recent_tickets': recent_tickets,
         'priority_stats': priority_stats,
         'category_stats': category_stats,
-        'recent_tickets': recent_tickets,
-        'monthly_data': json.dumps(monthly_data),
-        'budgets': budgets,
+        'monthly_data': json.dumps(monthly_data)
     }
-    
+
     return render(request, 'tickets/admin_dashboard.html', context)
 
 
 @login_required
-def analytics_dashboard(request):
-    """Analytics dashboard with comprehensive statistics"""
-    if not request.user.userprofile.is_admin:
-        messages.error(request, 'Access denied. Admin privileges required.')
-        return redirect('login')
-
-    tickets = Ticket.objects.all()
-    total_tickets = tickets.count()
-    resolved_tickets = tickets.filter(status='resolved').count()
-    open_tickets = tickets.filter(status='open').count()
+def ticket_list(request):
+    """Show all tickets (never filtered by archive status)"""
+    is_admin = hasattr(request.user, 'userprofile') and request.user.userprofile.is_admin
     
-    # Calculate average resolution time
-    resolved_tickets_with_time = tickets.filter(status='resolved', resolved_at__isnull=False)
-    resolution_times = [ticket.resolved_at - ticket.created_at for ticket in resolved_tickets_with_time]
-    if resolution_times:
-        average_resolution_time = sum(resolution_times, timedelta()) / len(resolution_times)
-        average_resolution_time = average_resolution_time.days
+    if is_admin:
+        # Admin sees all tickets (including archived)
+        tickets = Ticket.objects.select_related('user', 'category', 'assigned_to')
     else:
-        average_resolution_time = 0
-
-    # Department-wise statistics
-    department_stats = {}
-    for department in UserProfile.objects.values_list('department', flat=True).distinct():
-        if department:
-            department_tickets = tickets.filter(user__userprofile__department=department)
-            department_stats[department] = {
-                'total': department_tickets.count(),
-                'resolved': department_tickets.filter(status='resolved').count(),
-                'open': department_tickets.filter(status='open').count()
-            }
-
-    # Office-wise statistics
-    office_stats = {}
-    for office in UserProfile.objects.values_list('office_name', flat=True).distinct():
-        if office:
-            office_tickets = tickets.filter(user__userprofile__office_name=office)
-            office_stats[office] = {
-                'total': office_tickets.count(),
-                'resolved': office_tickets.filter(status='resolved').count(),
-                'open': office_tickets.filter(status='open').count()
-            }
-
-    # Category-wise statistics
-    category_stats = {}
-    for category in Category.objects.all():
-        category_tickets = tickets.filter(category=category)
-        category_stats[category.name] = {
-            'total': category_tickets.count(),
-            'resolved': category_tickets.filter(status='resolved').count(),
-            'open': category_tickets.filter(status='open').count()
-        }
-
-    # Priority-wise statistics
-    priority_stats = {}
-    for priority in ['low', 'medium', 'high']:
-        priority_tickets = tickets.filter(priority=priority)
-        priority_stats[priority] = {
-            'total': priority_tickets.count(),
-            'resolved': priority_tickets.filter(status='resolved').count(),
-            'open': priority_tickets.filter(status='open').count()
-        }
-
+        # Users see all their tickets (including archived)
+        tickets = Ticket.objects.filter(user=request.user).select_related('category')
+    
+    # Filtering options
+    status_filter = request.GET.get('status')
+    priority_filter = request.GET.get('priority')
+    category_filter = request.GET.get('category')
+    
+    if status_filter:
+        tickets = tickets.filter(status=status_filter)
+    if priority_filter:
+        tickets = tickets.filter(priority=priority_filter)
+    if category_filter:
+        tickets = tickets.filter(category_id=category_filter)
+    
+    categories = Category.objects.all()
+    
     context = {
-        'total_tickets': total_tickets,
-        'resolved_tickets': resolved_tickets,
-        'open_tickets': open_tickets,
-        'average_resolution_time': average_resolution_time,
-        'category_stats': category_stats,
-        'priority_stats': priority_stats,
-        'department_stats': department_stats,
-        'office_stats': office_stats,
+        'tickets': tickets.order_by('-created_at'),
+        'categories': categories,
+        'is_admin': is_admin,
+        'current_status': status_filter,
+        'current_priority': priority_filter,
+        'current_category': category_filter,
     }
-    return render(request, 'tickets/analytics_dashboard.html', context)
+    
+    return render(request, 'tickets/ticket_list.html', context)
 
 
 @login_required
-def budget_management(request):
-    """Budget management dashboard showing spending by category, priority, department, and office"""
+def archive_resolved_tickets(request):
+    """Archive resolved/unresolved tickets (only affects admin dashboard)"""
     if not request.user.userprofile.is_admin:
         messages.error(request, 'Access denied. Admin privileges required.')
         return redirect('login')
-
-    # Get all resolved tickets with spending
-    resolved_tickets = Ticket.objects.filter(status='resolved', spending__isnull=False)
     
-    # Calculate total spending
-    total_spending = resolved_tickets.aggregate(Sum('spending'))['spending__sum'] or 0
+    if request.method == 'POST':
+        # Archive only resolved and unresolved tickets
+        tickets_to_archive = Ticket.objects.filter(
+            status__in=['resolved', 'unresolved'],
+            is_archived=False
+        )
+        archived_count = tickets_to_archive.count()
+        tickets_to_archive.update(is_archived=True)
+        
+        messages.success(request, f'{archived_count} tickets archived. They will no longer appear in dashboard statistics.')
+        return redirect('admin_dashboard')
     
-    # Calculate spending by category
-    category_spending = {}
-    for category in Category.objects.all():
-        category_tickets = resolved_tickets.filter(category=category)
-        spending = category_tickets.aggregate(Sum('spending'))['spending__sum'] or 0
-        category_spending[category.name] = spending
+    # Show confirmation
+    ticket_count = Ticket.objects.filter(
+        status__in=['resolved', 'unresolved'],
+        is_archived=False
+    ).count()
     
-    # Calculate spending by priority
-    priority_spending = {}
-    for priority in ['low', 'medium', 'high']:
-        priority_tickets = resolved_tickets.filter(priority=priority)
-        spending = priority_tickets.aggregate(Sum('spending'))['spending__sum'] or 0
-        priority_spending[priority] = spending
+    return render(request, 'tickets/confirm_archive.html', {
+        'ticket_count': ticket_count,
+        'message': 'This will archive resolved/unresolved tickets. They will remain visible in ticket lists but be removed from dashboard statistics.'
+    })
 
-    # Calculate spending by department
-    department_spending = {}
-    for department in UserProfile.objects.values_list('department', flat=True).distinct():
-        if department:
-            department_tickets = resolved_tickets.filter(user__userprofile__department=department)
-            spending = department_tickets.aggregate(Sum('spending'))['spending__sum'] or 0
-            department_spending[department] = spending
 
-    # Calculate spending by office
-    office_spending = {}
-    for office in UserProfile.objects.values_list('office_name', flat=True).distinct():
-        if office:
-            office_tickets = resolved_tickets.filter(user__userprofile__office_name=office)
-            spending = office_tickets.aggregate(Sum('spending'))['spending__sum'] or 0
-            office_spending[office] = spending
-
-    # Calculate monthly spending
-    monthly_spending = []
-    current_month = timezone.now().month
-    current_year = timezone.now().year
+@login_required
+def view_archived_tickets(request):
+    """View archived resolved/unresolved tickets (admin only)"""
+    if not request.user.userprofile.is_admin:
+        messages.error(request, 'Access denied. Admin privileges required.')
+        return redirect('login')
     
-    for month in range(1, current_month + 1):
-        start_date = datetime(current_year, month, 1, tzinfo=timezone.utc)
-        end_date = datetime(current_year, month, month_name[month], tzinfo=timezone.utc)
-        month_tickets = resolved_tickets.filter(resolved_at__range=[start_date, end_date])
-        spending = month_tickets.aggregate(Sum('spending'))['spending__sum'] or 0
-        monthly_spending.append({
-            'month': month_name[month],
-            'spending': float(spending)
-        })
-
-    context = {
-        'total_spending': float(total_spending),
-        'category_spending': category_spending,
-        'priority_spending': priority_spending,
-        'department_spending': department_spending,
-        'office_spending': office_spending,
-        'monthly_spending': monthly_spending,
-    }
-    return render(request, 'tickets/budget_management.html', context)
+    archived_tickets = Ticket.objects.filter(
+        is_archived=True,
+        status__in=['resolved', 'unresolved']
+    ).order_by('-resolved_at')
+    
+    return render(request, 'tickets/archived_tickets.html', {
+        'tickets': archived_tickets
+    })
 
 
 @login_required
 def create_ticket(request):
-    """Create a new support ticket"""
+    """Create a new ticket with status 'new'"""
     if request.method == 'POST':
         form = TicketForm(request.POST)
         if form.is_valid():
             ticket = form.save(commit=False)
             ticket.user = request.user
+            ticket.status = 'new'
             ticket.save()
             
-            # Send notification to admin
             if send_ticket_notification(ticket):
                 messages.success(request, 'Ticket created successfully! Admin has been notified.')
             else:
@@ -323,61 +340,51 @@ def ticket_detail(request, ticket_id):
     """View and manage individual ticket"""
     ticket = get_object_or_404(Ticket, id=ticket_id)
     
-    # Check permissions
     is_admin = hasattr(request.user, 'userprofile') and request.user.userprofile.is_admin
+    is_superuser = request.user.is_superuser
+    
+    # Permission check
     if not is_admin and ticket.user != request.user:
         messages.error(request, 'You can only view your own tickets.')
         return redirect('user_dashboard')
     
-    # Handle message posting
-    if request.method == 'POST':
-        # Handle message posting (separate from ticket updates)
-        if 'message' in request.POST:
-            message = request.POST.get('message', '').strip()
-            if message:
-                # Create the message
-                ticket_message = TicketMessage(
-                    ticket=ticket,
-                    user=request.user,
-                    message=message
-                )
-                ticket_message.save()
-                messages.success(request, 'Message added successfully!')
-                return redirect('ticket_detail', ticket_id=ticket.id)
-            else:
-                # Get the form with errors
-                message_form = TicketMessageForm(request.POST)
-                # Get the specific error message from the form
-                error_msg = message_form.errors.get('message', ['This field is required.'])[0]
-                messages.error(request, error_msg)
-        
-        # Handle ticket updates (admin only)
-        elif 'update_ticket' in request.POST and is_admin:
-            update_form = TicketUpdateForm(request.POST, instance=ticket)
-            if update_form.is_valid():
-                # First handle category and priority updates
-                category = request.POST.get('category')
-                priority = request.POST.get('priority')
-                
-                if category and priority:
-                    ticket.category_id = category
-                    ticket.priority = priority
-                    ticket.save()
-                    messages.success(request, 'Category and priority updated successfully!')
-                
-                # Then save the form which includes status and other fields
-                update_form.save()
-                messages.success(request, 'Ticket updated successfully!')
-                return redirect('ticket_detail', ticket_id=ticket.id)
-            else:
-                messages.error(request, 'Error updating ticket. Please check the form.')
-    
-    # Get ticket messages
-    ticket_messages = ticket.messages.select_related('user').order_by('created_at')
+    # Auto status updates for admin
+    if is_admin:
+        if ticket.status == 'new':
+            ticket.status = 'open'
+            messages.info(request, 'Ticket status updated to Open.')
+        elif ticket.status == 'open':
+            ticket.status = 'in_progress'
+            messages.info(request, 'Ticket status updated to In Progress.')
+        ticket.save()
     
     # Forms
     message_form = TicketMessageForm()
     update_form = TicketUpdateForm(instance=ticket) if is_admin else None
+    
+    if request.method == 'POST':
+        if 'message_submit' in request.POST:
+            message_form = TicketMessageForm(request.POST)
+            if message_form.is_valid():
+                message = message_form.save(commit=False)
+                message.ticket = ticket
+                message.user = request.user
+                message.save()
+                messages.success(request, 'Message added!')
+                return redirect('ticket_detail', ticket_id=ticket.id)
+        
+        elif 'update_ticket' in request.POST and is_admin:
+            if not is_superuser and request.POST.get('assigned_to'):
+                messages.error(request, 'Only superadmins can assign tickets.')
+                return redirect('ticket_detail', ticket_id=ticket.id)
+            
+            update_form = TicketUpdateForm(request.POST, instance=ticket)
+            if update_form.is_valid():
+                update_form.save()
+                messages.success(request, 'Ticket updated!')
+                return redirect('ticket_detail', ticket_id=ticket.id)
+    
+    ticket_messages = TicketMessage.objects.filter(ticket=ticket).select_related('user').order_by('created_at')
     
     context = {
         'ticket': ticket,
@@ -392,59 +399,17 @@ def ticket_detail(request, ticket_id):
 
 
 @login_required
-def ticket_list(request):
-    """List all tickets with filtering"""
-    tickets = Ticket.objects.select_related('user', 'category', 'assigned_to')
-    
-    # Check if admin
-    is_admin = hasattr(request.user, 'userprofile') and request.user.userprofile.is_admin
-    if not is_admin:
-        tickets = tickets.filter(user=request.user)
-    
-    # Filtering
-    status_filter = request.GET.get('status')
-    priority_filter = request.GET.get('priority')
-    category_filter = request.GET.get('category')
-    
-    if status_filter:
-        tickets = tickets.filter(status=status_filter)
-    if priority_filter:
-        tickets = tickets.filter(priority=priority_filter)
-    if category_filter:
-        tickets = tickets.filter(category_id=category_filter)
-    
-    # Get filter options
-    categories = Category.objects.all()
-    
-    context = {
-        'tickets': tickets.order_by('-created_at'),
-        'categories': categories,
-        'is_admin': is_admin,
-        'current_status': status_filter,
-        'current_priority': priority_filter,
-        'current_category': category_filter,
-    }
-    
-    return render(request, 'tickets/ticket_list.html', context)
-
-
-@login_required
 def export_tickets(request):
-    """Export tickets to CSV"""
-    # Check if admin
-    try:
-        if not request.user.userprofile.is_admin:
-            messages.error(request, 'Access denied. Admin privileges required.')
-            return redirect('admin_dashboard')
-    except UserProfile.DoesNotExist:
-        messages.error(request, 'User profile not found.')
-        return redirect('login')
+    """Export all tickets to CSV"""
+    if not request.user.userprofile.is_admin:
+        messages.error(request, 'Access denied. Admin privileges required.')
+        return redirect('admin_dashboard')
     
     response = HttpResponse(content_type='text/csv')
     response['Content-Disposition'] = 'attachment; filename="tickets_export.csv"'
     
     writer = csv.writer(response)
-    writer.writerow(['ID', 'Title', 'User', 'Category', 'Status', 'Priority', 'Created', 'Resolved'])
+    writer.writerow(['ID', 'Title', 'User', 'Category', 'Status', 'Priority', 'Created', 'Resolved', 'Archived'])
     
     tickets = Ticket.objects.select_related('user', 'category').all()
     for ticket in tickets:
@@ -452,11 +417,12 @@ def export_tickets(request):
             ticket.id,
             ticket.title,
             ticket.user.username,
-            ticket.category.name,
+            ticket.category.name if ticket.category else 'None',
             ticket.get_status_display(),
             ticket.get_priority_display(),
             ticket.created_at.strftime('%Y-%m-%d %H:%M'),
-            ticket.resolved_at.strftime('%Y-%m-%d %H:%M') if ticket.resolved_at else 'Not resolved'
+            ticket.resolved_at.strftime('%Y-%m-%d %H:%M') if ticket.resolved_at else 'Not resolved',
+            'Yes' if ticket.is_archived else 'No'
         ])
     
     return response
@@ -464,34 +430,31 @@ def export_tickets(request):
 
 @login_required
 def api_ticket_stats(request):
-    """API endpoint for dashboard statistics"""
-    # Check if admin
+    """API endpoint for dashboard statistics (non-archived only)"""
     try:
         if not request.user.userprofile.is_admin:
             return JsonResponse({'error': 'Access denied'}, status=403)
     except UserProfile.DoesNotExist:
         return JsonResponse({'error': 'User profile not found'}, status=403)
     
-    # Get statistics
     stats = {
-        'total_tickets': Ticket.objects.count(),
-        'open_tickets': Ticket.objects.filter(status='open').count(),
-        'in_progress_tickets': Ticket.objects.filter(status='in_progress').count(),
-        'resolved_tickets': Ticket.objects.filter(status='resolved').count(),
-        'high_priority': Ticket.objects.filter(priority='high').count(),
-        'urgent_priority': Ticket.objects.filter(priority='urgent').count(),
+        'total_tickets': Ticket.objects.filter(is_archived=False).count(),
+        'new_tickets': Ticket.objects.filter(status='new', is_archived=False).count(),
+        'open_tickets': Ticket.objects.filter(status='open', is_archived=False).count(),
+        'in_progress_tickets': Ticket.objects.filter(status='in_progress', is_archived=False).count(),
+        'resolved_tickets': Ticket.objects.filter(status='resolved', is_archived=False).count(),
+        'high_priority': Ticket.objects.filter(priority='high', is_archived=False).count(),
+        'urgent_priority': Ticket.objects.filter(priority='urgent', is_archived=False).count(),
     }
     
-    # Category breakdown
     category_data = list(Category.objects.annotate(
-        ticket_count=Count('ticket')
+        ticket_count=Count('tickets', filter=Q(tickets__is_archived=False))
     ).values('name', 'ticket_count'))
     
-    # Priority breakdown
     priority_data = []
-    for priority, label in Ticket.PRIORITY_CHOICES:
-        count = Ticket.objects.filter(priority=priority).count()
-        priority_data.append({'priority': label, 'count': count})
+    for priority in ['low', 'medium', 'high', 'urgent']:
+        count = Ticket.objects.filter(priority=priority, is_archived=False).count()
+        priority_data.append({'priority': priority.capitalize(), 'count': count})
     
     return JsonResponse({
         'stats': stats,
@@ -501,7 +464,7 @@ def api_ticket_stats(request):
 
 
 def logout_view(request):
-    """Handle user logout"""
+    """Handle logout"""
     logout(request)
     messages.success(request, 'You have been logged out successfully.')
     return redirect('landing')

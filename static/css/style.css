@@ -1,5 +1,13 @@
 /* Additional custom styles for SUPERDOLL IT Help Desk */
 
+/* Status colors */
+.status-new { background-color: #3498db; color: white; }  /* Blue */
+.status-open { background-color: #e67e22; color: white; }  /* Orange */
+.status-in_progress { background-color: #f1c40f; color: black; }  /* Yellow */
+.status-resolved { background-color: #2ecc71; color: white; }  /* Green */
+.status-unresolved { background-color: #e74c3c; color: white; }  /* Red */
+
+
 /* Single Page Layout */
 .container-fluid {
     min-height: 100vh;

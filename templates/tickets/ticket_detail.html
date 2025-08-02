@@ -1,4 +1,5 @@
 {% extends 'base.html' %}
+{% load static %}
 
 {% block title %}Ticket #{{ ticket.id }} - SUPERDOLL IT Help Desk{% endblock %}
 
@@ -9,8 +10,7 @@
         <div class="col-md-3 col-lg-2 sidebar p-0">
             <div class="p-3">
                 <div class="text-center mb-4">
-                    <i class="fas fa-gem fa-2x mb-2"></i>
-                    <h5>SUPERDOLL</h5>
+                    <img src="{% static 'images/stm_logo.png' %}" alt="SUPERDOLL Logo" class="img-fluid">
                     <small>IT Help Desk</small>
                 </div>
                 
@@ -30,12 +30,6 @@
                         <i class="fas fa-sign-out-alt me-2"></i>Logout
                     </a>
                 </nav>
-                
-                <!-- <div class="mt-4 p-3 bg-light rounded text-dark">
-                    <div class="moving-text small">
-                        We don't grow when things are easy, we grow when we face challenges
-                    </div>
-                </div> -->
             </div>
         </div>
 
@@ -79,9 +73,12 @@
                                         {{ ticket.get_priority_display }}
                                     </span>
                                     <span class="badge 
-                                        {% if ticket.status == 'open' %}bg-warning
+                                        {% if ticket.status == 'new' or ticket.status == 'New' %}bg-primary
+                                        {% elif ticket.status == 'open' %}bg-warning
                                         {% elif ticket.status == 'in_progress' %}bg-info
                                         {% elif ticket.status == 'resolved' %}bg-success
+                                        {% elif ticket.status == 'unresolved' %}bg-danger
+                                        {% elif ticket.status == 'closed' %}bg-secondary
                                         {% else %}bg-secondary{% endif %}">
                                         {{ ticket.get_status_display }}
                                     </span>
@@ -95,11 +92,11 @@
                                     <strong>Department:</strong> {{ ticket.user.userprofile.department }}<br>
                                     <strong>Office:</strong> {{ ticket.user.userprofile.office_name }}<br>
                                     <strong>Category:</strong> {{ ticket.category.name }}<br>
-                                    <strong>Priority:</strong> {{ ticket.priority }}<br>
+                                    <strong>Priority:</strong> {{ ticket.get_priority_display }}<br>
                                     <strong>Created:</strong> {{ ticket.created_at|date:"M d, Y H:i" }}
                                 </div>
                                 <div class="col-md-6">
-                                    <strong>Assigned to:</strong> {% if ticket.assigned_to %}{{ ticket.assigned_to.get_full_name|default:ticket.assigned_to.username }}{% else %}Unassigned{% endif %}<br>
+                                    <!-- <strong>Assigned to:</strong> {% if ticket.assigned_to %}{{ ticket.assigned_to.get_full_name|default:ticket.assigned_to.username }}{% else %}Unassigned{% endif %}<br> -->
                                     <strong>Last updated:</strong> {{ ticket.updated_at|date:"M d, Y H:i" }}<br>
                                     {% if ticket.resolved_at %}
                                         <strong>Resolved:</strong> {{ ticket.resolved_at|date:"M d, Y H:i" }}
@@ -122,9 +119,9 @@
                             </h5>
                         </div>
                         <div class="card-body">
-                            <div class="chat-container" id="chatContainer">
+                            <div class="chat-container" id="chatContainer" style="max-height: 400px; overflow-y: auto;">
                                 {% for msg in ticket_messages %}
-                                    <div class="message {% if msg.user == ticket.user %}user{% else %}admin{% endif %}">
+                                    <div class="message {% if msg.user == request.user %}user-message{% else %}admin-message{% endif %} mb-3 p-3 rounded">
                                         <div class="d-flex justify-content-between align-items-start mb-1">
                                             <strong>{{ msg.user.get_full_name|default:msg.user.username }}</strong>
                                             <small class="text-muted">{{ msg.created_at|date:"M d, Y H:i" }}</small>
@@ -140,20 +137,21 @@
                             </div>
 
                             <!-- Message Form -->
-                            <div class="message-form">
+                            <div class="message-form mt-3">
                                 <form method="post" id="messageForm">
                                     {% csrf_token %}
-                                    <div class="row g-2">
-                                        <div class="col">
-                                            <textarea name="message" class="form-control message-input" 
-                                                    rows="2" placeholder="Type your message..." 
-                                                    required id="messageText"></textarea>
-                                        </div>
-                                        <div class="col-auto">
-                                            <button type="submit" name="message" class="btn btn-primary send-button">
-                                                <i class="fas fa-paper-plane"></i>
-                                            </button>
-                                        </div>
+                                    <div class="mb-3">
+                                        {{ message_form.message }}
+                                        {% if message_form.message.errors %}
+                                            <div class="text-danger small mt-1">
+                                                {{ message_form.message.errors|join:", " }}
+                                            </div>
+                                        {% endif %}
+                                    </div>
+                                    <div class="d-grid">
+                                        <button type="submit" name="message_submit" class="btn btn-primary">
+                                            <i class="fas fa-paper-plane me-1"></i> Send Message
+                                        </button>
                                     </div>
                                 </form>
                             </div>
@@ -204,10 +202,12 @@
                                     {{ update_form.status }}
                                 </div>
 
-                                <div class="mb-3">
+                                {% if request.user.is_superuser %}
+                                <!-- <div class="mb-3">
                                     <label for="{{ update_form.assigned_to.id_for_label }}" class="form-label">Assign to</label>
                                     {{ update_form.assigned_to }}
-                                </div>
+                                </div> -->
+                                {% endif %}
 
                                 <div class="d-grid">
                                     <button type="submit" name="update_ticket" class="btn btn-success">
@@ -232,21 +232,13 @@
                             </div>
                             <div class="mb-2">
                                 <strong>Status:</strong> 
-                                <span class="badge 
-                                    {% if ticket.status == 'open' %}bg-warning
-                                    {% elif ticket.status == 'in_progress' %}bg-info
-                                    {% elif ticket.status == 'resolved' %}bg-success
-                                    {% else %}bg-secondary{% endif %}">
+                                <span class="status-badge status-{{ ticket.status|lower }}">
                                     {{ ticket.get_status_display }}
                                 </span>
                             </div>
                             <div class="mb-2">
                                 <strong>Priority:</strong>
-                                <span class="badge 
-                                    {% if ticket.priority == 'urgent' %}bg-danger
-                                    {% elif ticket.priority == 'high' %}bg-warning
-                                    {% elif ticket.priority == 'medium' %}bg-info
-                                    {% else %}bg-success{% endif %}">
+                                <span class="priority-badge priority-{{ ticket.priority|lower }}">
                                     {{ ticket.get_priority_display }}
                                 </span>
                             </div>
@@ -274,7 +266,6 @@
                         <div class="card-body text-center">
                             <p class="mb-2">For urgent issues, call:</p>
                             <h5 style="color: yellow;">+1-555-SUPERDOLL-HELP-TEAM (4357)</h5>
-
                             <small class="text-muted">Available 24/7</small>
                         </div>
                     </div>
@@ -284,36 +275,37 @@
     </div>
 </div>
 
+<style>
+    .user-message {
+        background-color: #e3f2fd;
+        margin-left: 20%;
+        border-radius: 15px 15px 0 15px;
+    }
+    .admin-message {
+        background-color: #f5f5f5;
+        margin-right: 20%;
+        border-radius: 15px 15px 15px 0;
+    }
+    .priority-urgent {
+        border-left: 5px solid #dc3545;
+    }
+    .priority-high {
+        border-left: 5px solid #fd7e14;
+    }
+    .priority-medium {
+        border-left: 5px solid #0dcaf0;
+    }
+    .priority-low {
+        border-left: 5px solid #198754;
+    }
+</style>
+
 <script>
 document.addEventListener('DOMContentLoaded', function() {
     // Auto-scroll chat to bottom
     const chatContainer = document.getElementById('chatContainer');
     if (chatContainer) {
         chatContainer.scrollTop = chatContainer.scrollHeight;
-    }
-
-    // Handle message form submission
-    const messageForm = document.getElementById('messageForm');
-    if (messageForm) {
-        messageForm.addEventListener('submit', function(e) {
-            const messageText = document.getElementById('messageText');
-            if (messageText && messageText.value.trim() === '') {
-                e.preventDefault();
-                alert('Please enter a message before sending.');
-                return false;
-            }
-        });
-    }
-
-    // Handle update form submission
-    const updateForm = document.getElementById('updateForm');
-    if (updateForm) {
-        updateForm.addEventListener('submit', function(e) {
-            if (!confirm('Are you sure you want to update this ticket?')) {
-                e.preventDefault();
-                return false;
-            }
-        });
     }
 
     // Auto-resize textarea
@@ -327,29 +319,32 @@ document.addEventListener('DOMContentLoaded', function() {
         // Submit on Ctrl+Enter
         messageTextarea.addEventListener('keydown', function(e) {
             if (e.ctrlKey && e.key === 'Enter') {
-                messageForm.submit();
+                document.getElementById('messageForm').submit();
+            }
+        });
+    }
+
+    // Handle form submissions
+    const messageForm = document.getElementById('messageForm');
+    if (messageForm) {
+        messageForm.addEventListener('submit', function(e) {
+            const messageText = document.getElementById('messageText');
+            if (messageText && messageText.value.trim() === '') {
+                e.preventDefault();
+                return false;
+            }
+        });
+    }
+
+    const updateForm = document.getElementById('updateForm');
+    if (updateForm) {
+        updateForm.addEventListener('submit', function(e) {
+            if (!confirm('Are you sure you want to update this ticket?')) {
+                e.preventDefault();
+                return false;
             }
         });
     }
 });
-
-// Real-time chat functionality (simplified version without WebSocket for now)
-function addMessageToChat(username, message, timestamp, isUser) {
-    const chatContainer = document.getElementById('chatContainer');
-    if (!chatContainer) return;
-
-    const messageDiv = document.createElement('div');
-    messageDiv.className = `message ${isUser ? 'user' : 'admin'}`;
-    messageDiv.innerHTML = `
-        <div class="d-flex justify-content-between align-items-start mb-1">
-            <strong>${username}</strong>
-            <small class="text-muted">${timestamp}</small>
-        </div>
-        <p class="mb-0">${message}</p>
-    `;
-    
-    chatContainer.appendChild(messageDiv);
-    chatContainer.scrollTop = chatContainer.scrollHeight;
-}
 </script>
 {% endblock %}

@@ -14,15 +14,21 @@
     
     <style>
         :root {
-            --primary-color: blue;
+            --primary-color: rgb(255, 174, 0);
             --secondary-color: #e83e8c;
             --success-color: #28a745;
             --warning-color: #ffc107;
             --danger-color: #dc3545;
             --info-color: #17a2b8;
-            --background-color: #ffff00; /* Yellow background */
+            --background-color: #ffae00; /* Yellow background */
             --dark-color: #343a40;
             --light-color: #f8f9fa;
+            /* Status colors */
+.status-new { background-color: #3498db; color: white; }  /* Blue */
+.status-open { background-color: #e67e22; color: white; }  /* Orange */
+.status-in_progress { background-color: #f1c40f; color: black; }  /* Yellow */
+.status-resolved { background-color: #2ecc71; color: white; }  /* Green */
+.status-unresolved { background-color: #e74c3c; color: white; }  /* Red */
         }
     </style>
     
@@ -35,7 +41,7 @@
     <style>
         body {
             font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
-            background: linear-gradient(135deg, yellow 0%, yellow 90%);
+            background: linear-gradient(135deg, rgb(255, 187, 0) 0%, rgb(255, 187, 0) 100%);
             min-height: 100vh;
         }
 

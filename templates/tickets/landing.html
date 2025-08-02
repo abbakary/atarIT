@@ -6,7 +6,7 @@
 {% block content %}
 <!-- Loading Screen -->
 <div id="loadingScreen" class="loading-screen">
-    <div class="logo" style="color: yellow;">
+    <div class="logo" style="color: yellow ;">
         <img src="{% static 'images/stm_logo.png' %}" alt="SUPERDOLL Logo" class="img-fluid" style="height: 60px;">
     </div>
     
@@ -99,7 +99,7 @@
                 // Redirect to login page after fade out
                 window.location.href = "{% url 'login' %}";
             }, 500); // fade-out duration
-        }, 4000); // loading screen duration
+        }, 1000); // loading screen duration
     });
     </script>
     

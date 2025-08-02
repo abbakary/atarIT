@@ -161,16 +161,16 @@
                                             <tr>
                                                 <td><strong>{{ workload.month }}</strong></td>
                                                 <td>
-                                                    <span class="badge bg-info">{{ workload.new_tickets }}</span>
+                                                    <span class="badge priority-badge priority-medium">{{ workload.new_tickets }}</span>
                                                 </td>
                                                 <td>
-                                                    <span class="badge bg-success">{{ workload.predicted_resolved }}</span>
+                                                    <span class="badge status-badge status-resolved">{{ workload.predicted_resolved }}</span>
                                                 </td>
                                                 <td>
                                                     <span class="badge 
-                                                        {% if workload.remaining_workload > 50 %}bg-danger
-                                                        {% elif workload.remaining_workload > 25 %}bg-warning
-                                                        {% else %}bg-success{% endif %}">
+                                                        {% if workload.remaining_workload > 50 %}status-badge status-unresolved
+                                                        {% elif workload.remaining_workload > 25 %}status-badge status-in_progress
+                                                        {% else %}status-badge status-resolved{% endif %}">
                                                         {{ workload.remaining_workload }}
                                                     </span>
                                                 </td>
@@ -222,9 +222,9 @@
                                                 <td>{{ rec.required_admins }}</td>
                                                 <td>
                                                     {% if rec.additional_needed > 0 %}
-                                                        <span class="badge bg-warning">+{{ rec.additional_needed }}</span>
+                                                        <span class="badge status-badge status-in_progress">+{{ rec.additional_needed }}</span>
                                                     {% else %}
-                                                        <span class="badge bg-success">Sufficient</span>
+                                                        <span class="badge status-badge status-resolved">Sufficient</span>
                                                     {% endif %}
                                                 </td>
                                                 <td>

@@ -1,12 +1,15 @@
 from django.shortcuts import render, redirect
 from django.contrib.auth.decorators import login_required
 from django.contrib import messages
-from django.http import JsonResponse
+from django.http import JsonResponse, HttpResponse
 from django.db.models import Count, Avg, Q, Sum
 from django.utils import timezone
 from datetime import datetime, timedelta, date
 import json
 import calendar
+import csv
+from django.template.loader import render_to_string
+from weasyprint import HTML
 
 from .models import Ticket, Category, UserProfile, Budget, TicketMessage
 from .forms import BudgetForm
@@ -27,103 +30,69 @@ def analytics_dashboard(request):
         messages.error(request, 'Access denied. Admin privileges required.')
         return redirect('user_dashboard')
     
+    # Only non-archived tickets for analytics
+    tickets = Ticket.objects.filter(is_archived=False)
+    
     # Time periods
     today = timezone.now().date()
     last_30_days = today - timedelta(days=30)
     last_90_days = today - timedelta(days=90)
     last_year = today - timedelta(days=365)
     
-    # Basic statistics
-    total_tickets = Ticket.objects.count()
-    tickets_last_30 = Ticket.objects.filter(created_at__date__gte=last_30_days).count()
-    tickets_last_90 = Ticket.objects.filter(created_at__date__gte=last_90_days).count()
+    # Basic statistics (using filtered tickets)
+    total_tickets = tickets.count()
+    tickets_last_30 = tickets.filter(created_at__date__gte=last_30_days).count()
+    tickets_last_90 = tickets.filter(created_at__date__gte=last_90_days).count()
     
-    # Resolution metrics
-    resolved_tickets = Ticket.objects.filter(status='resolved', resolved_at__isnull=False, created_at__isnull=False)
-    
-    # Calculate average resolution time using Python since SQLite doesn't support Avg on datetime fields
-    if resolved_tickets.exists():
-        total_resolution_time = sum(
-            (ticket.resolved_at - ticket.created_at).total_seconds() 
-            for ticket in resolved_tickets
-        )
-        avg_resolution_time = total_resolution_time / resolved_tickets.count()
-        avg_resolution_time = timedelta(seconds=avg_resolution_time)
-    else:
-        avg_resolution_time = None
-    
-    # Category performance
-    # First get basic counts using Django aggregation
+    # Category statistics (using filtered tickets)
     category_stats = Category.objects.annotate(
-        total_tickets=Count('ticket'),
-        open_tickets=Count('ticket', filter=Q(ticket__status='open')),
-        resolved_tickets=Count('ticket', filter=Q(ticket__status='resolved'))
-    ).order_by('-total_tickets')
+        ticket_count=Count('tickets', filter=Q(tickets__is_archived=False)),
+        new_tickets=Count('tickets', filter=Q(tickets__status='new', tickets__is_archived=False)),
+        open_tickets=Count('tickets', filter=Q(tickets__status='open', tickets__is_archived=False)),
+        in_progress_tickets=Count('tickets', filter=Q(tickets__status='in_progress', tickets__is_archived=False)),
+        resolved_tickets=Count('tickets', filter=Q(tickets__status='resolved', tickets__is_archived=False)),
+        unresolved_tickets=Count('tickets', filter=Q(tickets__status='unresolved', tickets__is_archived=False))
+    ).order_by('-ticket_count')
     
-    # Calculate average resolution time for each category using Python
-    for category in category_stats:
-        resolved_tickets = category.ticket_set.filter(
-            status='resolved',
-            resolved_at__isnull=False,
-            created_at__isnull=False
-        )
-        
-        if resolved_tickets.exists():
-            total_resolution_time = sum(
-                (ticket.resolved_at - ticket.created_at).total_seconds() 
-                for ticket in resolved_tickets
-            )
-            avg_resolution_seconds = total_resolution_time / resolved_tickets.count()
-            category.avg_resolution_days = timedelta(seconds=avg_resolution_seconds)
-        else:
-            category.avg_resolution_days = None
-    
-    # Priority distribution
+    # Priority statistics (using filtered tickets)
     priority_stats = []
-    for priority, label in Ticket.PRIORITY_CHOICES:
-        count = Ticket.objects.filter(priority=priority).count()
-        priority_stats.append({
-            'priority': label,
-            'count': count,
-            'percentage': (count / total_tickets * 100) if total_tickets > 0 else 0
-        })
+    for priority in ['low', 'medium', 'high', 'urgent']:
+        stats = {
+            'priority': priority,
+            'total': tickets.filter(priority=priority).count(),
+            'new': tickets.filter(priority=priority, status='new').count(),
+            'open': tickets.filter(priority=priority, status='open').count(),
+            'in_progress': tickets.filter(priority=priority, status='in_progress').count(),
+            'resolved': tickets.filter(priority=priority, status='resolved').count(),
+            'unresolved': tickets.filter(priority=priority, status='unresolved').count()
+        }
+        priority_stats.append(stats)
     
-    # Monthly trends (last 12 months)
+    # Monthly trends (using filtered tickets)
     monthly_trends = []
     for i in range(12):
-        date_obj = today.replace(day=1) - timedelta(days=30*i)
-        month_tickets = Ticket.objects.filter(
-            created_at__year=date_obj.year,
-            created_at__month=date_obj.month
-        ).count()
-        month_resolved = Ticket.objects.filter(
-            resolved_at__year=date_obj.year,
-            resolved_at__month=date_obj.month
+        date = today.replace(day=1) - timedelta(days=30*i)
+        month_tickets = tickets.filter(
+            created_at__year=date.year,
+            created_at__month=date.month
         ).count()
         monthly_trends.append({
-            'month': date_obj.strftime('%B %Y'),
-            'created': month_tickets,
-            'resolved': month_resolved
+            'month': date.strftime('%B %Y'),
+            'tickets': month_tickets
         })
-    monthly_trends.reverse()
     
-    # User activity
-    top_users = Ticket.objects.values('user__username', 'user__first_name', 'user__last_name')\
-        .annotate(ticket_count=Count('id'))\
-        .order_by('-ticket_count')[:10]
+    # Top users (using filtered tickets)
+    top_users = tickets.values('user__username').annotate(
+        ticket_count=Count('id')
+    ).order_by('-ticket_count')[:5]
     
-    # Response time analysis
+    # Response times by category (using filtered tickets)
     response_times = []
     for category in Category.objects.all():
-        cat_tickets = category.ticket_set.filter(
-            status='resolved',
-            resolved_at__isnull=False,
-            created_at__isnull=False
-        )
-        
+        cat_tickets = tickets.filter(category=category)
         if cat_tickets.exists():
             total_seconds = sum(
-                (ticket.resolved_at - ticket.created_at).total_seconds()
+                (ticket.created_at - ticket.updated_at).total_seconds()
                 for ticket in cat_tickets
             )
             avg_seconds = total_seconds / cat_tickets.count()
@@ -134,14 +103,6 @@ def analytics_dashboard(request):
                 'avg_hours': round(avg_hours, 2)
             })
     
-    # Satisfaction metrics (mock data for demo)
-    satisfaction_data = {
-        'excellent': 45,
-        'good': 35,
-        'average': 15,
-        'poor': 5
-    }
-    
     context = {
         'total_tickets': total_tickets,
         'tickets_last_30': tickets_last_30,
@@ -150,9 +111,7 @@ def analytics_dashboard(request):
         'priority_stats': json.dumps(priority_stats),
         'monthly_trends': json.dumps(monthly_trends),
         'top_users': top_users,
-        'response_times': json.dumps(response_times),
-        'satisfaction_data': json.dumps(satisfaction_data),
-        'avg_resolution_time': avg_resolution_time,
+        'response_times': json.dumps(response_times)
     }
     
     return render(request, 'tickets/analytics_dashboard.html', context)
@@ -165,14 +124,17 @@ def forecasting_dashboard(request):
         messages.error(request, 'Access denied. Admin privileges required.')
         return redirect('user_dashboard')
     
-    # Historical data for forecasting
+    # Get all tickets for forecasting (including archived)
+    all_tickets = Ticket.objects.all()
+    
+    # Historical data for forecasting (all tickets)
     today = timezone.now().date()
     
-    # Get last 12 months of data
+    # Get last 12 months of data (all tickets)
     historical_data = []
     for i in range(12):
         date_obj = today.replace(day=1) - timedelta(days=30*i)
-        month_tickets = Ticket.objects.filter(
+        month_tickets = all_tickets.filter(
             created_at__year=date_obj.year,
             created_at__month=date_obj.month
         ).count()
@@ -180,9 +142,8 @@ def forecasting_dashboard(request):
             'month': date_obj.strftime('%Y-%m'),
             'tickets': month_tickets
         })
-    historical_data.reverse()
     
-    # Simple linear regression for forecasting
+    # Calculate forecast (using all tickets)
     def calculate_forecast(data):
         if len(data) < 2:
             return []
@@ -201,85 +162,97 @@ def forecasting_dashboard(request):
         m = (n * sum_xy - sum_x * sum_y) / (n * sum_x2 - sum_x * sum_x)
         b = (sum_y - m * sum_x) / n
         
-        # Forecast next 6 months
+        # Generate forecast for next 6 months
         forecast = []
         for i in range(6):
-            future_month = today.replace(day=1) + timedelta(days=30*(i+1))
-            predicted_value = max(0, int(m * (len(data) + i) + b))
+            x = len(data) + i  # Future month
+            predicted_tickets = int(m * x + b)
             forecast.append({
-                'month': future_month.strftime('%Y-%m'),
-                'predicted_tickets': predicted_value
+                'month': len(data) + i + 1,  # Month number
+                'predicted_tickets': max(0, predicted_tickets)  # Ensure non-negative
             })
         
         return forecast
     
     forecast_data = calculate_forecast(historical_data)
     
-    # Category-wise forecasting
+    # Category forecasts (all tickets)
     category_forecasts = []
     for category in Category.objects.all():
+        cat_tickets = all_tickets.filter(category=category)
         cat_historical = []
-        for i in range(6):
+        for i in range(12):
             date_obj = today.replace(day=1) - timedelta(days=30*i)
-            month_tickets = category.ticket_set.filter(
+            month_tickets = cat_tickets.filter(
                 created_at__year=date_obj.year,
                 created_at__month=date_obj.month
             ).count()
-            cat_historical.append({
-                'month': date_obj.strftime('%Y-%m'),
-                'tickets': month_tickets
-            })
-        cat_historical.reverse()
+            cat_historical.append(month_tickets)
         
-        cat_forecast = calculate_forecast(cat_historical)
-        if cat_forecast:
-            category_forecasts.append({
-                'category': category.name,
-                'forecast': cat_forecast[:3]  # Next 3 months
-            })
+        forecast = calculate_forecast(cat_historical)
+        category_forecasts.append({
+            'category': category.name,
+            'forecast': forecast
+        })
     
-    # Workload predictions
-    current_open = Ticket.objects.filter(status__in=['open', 'in_progress']).count()
+    # Status-based forecasts (all tickets)
+    status_forecasts = []
+    for status in Ticket.Status.values:
+        status_tickets = all_tickets.filter(status=status)
+        status_historical = []
+        for i in range(12):
+            date_obj = today.replace(day=1) - timedelta(days=30*i)
+            month_tickets = status_tickets.filter(
+                created_at__year=date_obj.year,
+                created_at__month=date_obj.month
+            ).count()
+            status_historical.append(month_tickets)
+        
+        forecast = calculate_forecast(status_historical)
+        status_forecasts.append({
+            'status': status,
+            'forecast': forecast
+        })
+    
+    # Predicted workload (using filtered tickets)
     predicted_workload = []
-    
     for i in range(6):
-        future_month = today.replace(day=1) + timedelta(days=30*(i+1))
-        if forecast_data and i < len(forecast_data):
-            predicted_new = forecast_data[i]['predicted_tickets']
-            # Assume 80% resolution rate
-            predicted_resolved = int(predicted_new * 0.8)
-            predicted_remaining = max(0, current_open + predicted_new - predicted_resolved)
-            
-            predicted_workload.append({
-                'month': future_month.strftime('%B %Y'),
-                'new_tickets': predicted_new,
-                'predicted_resolved': predicted_resolved,
-                'remaining_workload': predicted_remaining
+        future_date = today.replace(day=1) + timedelta(days=30*(i+1))
+        predicted_workload.append({
+            'month': future_date.strftime('%B %Y'),
+            'tickets': forecast_data[i]['predicted_tickets'] if i < len(forecast_data) else 0
+        })
+    
+    # Resource recommendations based on forecast
+    resource_recommendations = []
+    current_open = tickets.filter(status__in=['open', 'in_progress']).count()
+    for month in predicted_workload:
+        tickets = month['tickets']
+        if tickets > current_open * 1.2:
+            resource_recommendations.append({
+                'month': month['month'],
+                'tickets': tickets,
+                'recommendation': 'Consider adding staff'
+            })
+        elif tickets < current_open * 0.8:
+            resource_recommendations.append({
+                'month': month['month'],
+                'tickets': tickets,
+                'recommendation': 'Consider reducing staff'
             })
     
-    # Resource requirements
-    avg_tickets_per_admin = 15  # Configurable
-    current_admins = UserProfile.objects.filter(is_admin=True).count()
-    
-    resource_recommendations = []
-    for workload in predicted_workload:
-        required_admins = max(1, workload['remaining_workload'] // avg_tickets_per_admin)
-        recommendation = {
-            'month': workload['month'],
-            'current_admins': current_admins,
-            'required_admins': required_admins,
-            'additional_needed': max(0, required_admins - current_admins)
-        }
-        resource_recommendations.append(recommendation)
-    
-    # Seasonal patterns
+    # Seasonal patterns (using filtered tickets)
     seasonal_data = []
     for month in range(1, 13):
-        month_avg = Ticket.objects.filter(created_at__month=month).count() / max(1, 
-            Ticket.objects.filter(created_at__month=month).values('created_at__year').distinct().count())
+        month_tickets = tickets.filter(
+            created_at__month=month
+        ).count()
+        monthly_avg = month_tickets / tickets.filter(
+            created_at__month=month
+        ).values('created_at__year').distinct().count()
         seasonal_data.append({
             'month': calendar.month_name[month],
-            'avg_tickets': round(month_avg, 1)
+            'avg_tickets': round(monthly_avg, 1)
         })
     
     context = {
@@ -289,7 +262,7 @@ def forecasting_dashboard(request):
         'predicted_workload': predicted_workload,
         'resource_recommendations': resource_recommendations,
         'seasonal_data': json.dumps(seasonal_data),
-        'current_open_tickets': current_open,
+        'current_open_tickets': current_open
     }
     
     return render(request, 'tickets/forecasting_dashboard.html', context)
@@ -452,42 +425,37 @@ def api_analytics_data(request):
     
     data_type = request.GET.get('type', 'overview')
     
+    # Only non-archived tickets for API
+    tickets = Ticket.objects.filter(is_archived=False)
+    
     if data_type == 'overview':
-        # Real-time overview data
+        # Real-time overview data (using filtered tickets)
         data = {
-            'total_tickets': Ticket.objects.count(),
-            'open_tickets': Ticket.objects.filter(status='open').count(),
-            'in_progress': Ticket.objects.filter(status='in_progress').count(),
-            'resolved_today': Ticket.objects.filter(
-                resolved_at__date=timezone.now().date()
+            'total_tickets': tickets.count(),
+            'open_tickets': tickets.filter(status='open').count(),
+            'in_progress': tickets.filter(status='in_progress').count(),
+            'resolved_today': tickets.filter(
+                status='resolved',
+                updated_at__date=timezone.now().date()
             ).count(),
+            'avg_response_time': round(
+                tickets.aggregate(avg_time=Avg(
+                    ExpressionWrapper(
+                        F('updated_at') - F('created_at'),
+                        output_field=DurationField()
+                    )
+                ))['avg_time'].total_seconds() / 3600,
+                2
+            )
         }
     
-    elif data_type == 'trends':
-        # Last 7 days trend
-        trends = []
-        for i in range(7):
-            date_obj = timezone.now().date() - timedelta(days=i)
-            day_tickets = Ticket.objects.filter(created_at__date=date_obj).count()
-            trends.append({
-                'date': date_obj.strftime('%Y-%m-%d'),
-                'tickets': day_tickets
-            })
-        data = {'trends': trends}
-    
-    elif data_type == 'performance':
-        # Performance metrics
+    elif data_type == 'categories':
         categories = []
         for category in Category.objects.all():
-            cat_tickets = category.ticket_set.filter(
-                status='resolved',
-                resolved_at__isnull=False,
-                created_at__isnull=False
-            )
-            
+            cat_tickets = tickets.filter(category=category)
             if cat_tickets.exists():
                 total_seconds = sum(
-                    (ticket.resolved_at - ticket.created_at).total_seconds()
+                    (ticket.updated_at - ticket.created_at).total_seconds()
                     for ticket in cat_tickets
                 )
                 avg_seconds = total_seconds / cat_tickets.count()

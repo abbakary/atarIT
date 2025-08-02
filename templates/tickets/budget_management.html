@@ -225,7 +225,7 @@
                                             <tr>
                                                 <td><strong>{{ budget.name }}</strong></td>
                                                 <td>
-                                                    <span class="badge bg-secondary">{{ budget.category.name }}</span>
+                                                    <span class="badge bg-info">{{ budget.category.name }}</span>
                                                 </td>
                                                 <td>${{ budget.amount|floatformat:2 }}</td>
                                                 <td>${{ budget.spent|floatformat:2 }}</td>
@@ -245,13 +245,13 @@
                                                 </td>
                                                 <td>
                                                     {% if budget.percentage_used >= 90 %}
-                                                        <span class="badge bg-danger">Critical</span>
+                                                        <span class="badge status-badge status-unresolved">Critical</span>
                                                     {% elif budget.percentage_used >= 75 %}
-                                                        <span class="badge bg-warning">Warning</span>
+                                                        <span class="badge status-badge status-in_progress">Warning</span>
                                                     {% elif budget.percentage_used >= 50 %}
-                                                        <span class="badge bg-info">Moderate</span>
+                                                        <span class="badge status-badge status-open">Moderate</span>
                                                     {% else %}
-                                                        <span class="badge bg-success">Good</span>
+                                                        <span class="badge status-badge status-resolved">Good</span>
                                                     {% endif %}
                                                 </td>
                                                 <td>

@@ -74,9 +74,16 @@ class TicketMessageForm(forms.ModelForm):
             'message': forms.Textarea(attrs={
                 'class': 'form-control',
                 'rows': 3,
-                'placeholder': 'Type your message...'
+                'placeholder': 'Type your message...',
+                'id': 'messageText'
             })
         }
+
+    def clean_message(self):
+        message = self.cleaned_data.get('message')
+        if not message or not message.strip():
+            raise forms.ValidationError("Message cannot be empty")
+        return message.strip()
 
 
 class TicketUpdateForm(forms.ModelForm):

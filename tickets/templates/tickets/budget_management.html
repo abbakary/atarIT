@@ -1,0 +1,89 @@
+{% extends 'base.html' %}
+{% load static %}
+
+{% block title %}Budget Management{% endblock %}
+
+{% block content %}
+<div class="container mt-4">
+    <div class="d-flex justify-content-between align-items-center mb-4">
+        <h2>Budget Management</h2>
+        <div class="d-flex gap-2">
+            <a href="{% url 'create_budget' %}" class="btn btn-primary">Create New Budget</a>
+            <a href="{% url 'download_budget_report' %}" class="btn btn-success">
+                <i class="fas fa-download me-1"></i>Download Report
+            </a>
+        </div>
+    </div>
+
+    <div class="card">
+        <div class="card-body">
+            <div class="table-responsive">
+                <table class="table table-striped">
+                    <thead>
+                        <tr>
+                            <th>Name</th>
+                            <th>Category</th>
+                            <th>Fiscal Year</th>
+                            <th>Total Budget</th>
+                            <th>Spent</th>
+                            <th>Remaining</th>
+                            <th>Usage (%)</th>
+                            <th>Actions</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for budget in budgets %}
+                        <tr>
+                            <td>{{ budget.name }}</td>
+                            <td>{{ budget.category.name }}</td>
+                            <td>{{ budget.fiscal_year }}</td>
+                            <td>${{ budget.amount|floatformat:2 }}</td>
+                            <td>${{ budget.spent|floatformat:2 }}</td>
+                            <td>${{ budget.remaining|floatformat:2 }}</td>
+                            <td>
+                                <span class="badge {% if budget.percentage_used >= 80 %}bg-danger{% elif budget.percentage_used >= 60 %}bg-warning{% else %}bg-success{% endif %}">
+                                    {{ budget.percentage_used }}%
+                                </span>
+                            </td>
+                            <td>
+                                <div class="btn-group">
+                                    <a href="{% url 'edit_budget' budget.id %}" class="btn btn-sm btn-primary">
+                                        <i class="fas fa-edit"></i>
+                                    </a>
+                                </div>
+                            </td>
+                        </tr>
+                        {% empty %}
+                        <tr>
+                            <td colspan="8" class="text-center">No budgets found</td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block extra_css %}
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css">
+<style>
+    .badge {
+        padding: 0.5em 0.8em;
+        border-radius: 0.25rem;
+    }
+    .bg-warning {
+        background-color: #ffc107 !important;
+        color: #000 !important;
+    }
+    .bg-danger {
+        background-color: #dc3545 !important;
+        color: #fff !important;
+    }
+    .bg-success {
+        background-color: #28a745 !important;
+        color: #fff !important;
+    }
+</style>
+{% endblock %}

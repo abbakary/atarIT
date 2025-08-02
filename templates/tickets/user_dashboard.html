@@ -69,11 +69,11 @@
                     </div>
                 </div>
                 <div class="col-md-3">
-                    <div class="stat-card bg-warning">
+                    <div class="stat-card">
                         <div class="d-flex justify-content-between">
                             <div>
                                 <div class="stat-number">{{ stats.open_tickets }}</div>
-                                <div>Open</div>
+                                <div><span class="status-badge status-open">Open</span></div>
                             </div>
                             <div class="align-self-center">
                                 <i class="fas fa-exclamation-circle fa-2x opacity-75"></i>
@@ -82,11 +82,11 @@
                     </div>
                 </div>
                 <div class="col-md-3">
-                    <div class="stat-card bg-info">
+                    <div class="stat-card">
                         <div class="d-flex justify-content-between">
                             <div>
                                 <div class="stat-number">{{ stats.in_progress_tickets }}</div>
-                                <div>In Progress</div>
+                                <div><span class="status-badge status-in_progress">In Progress</span></div>
                             </div>
                             <div class="align-self-center">
                                 <i class="fas fa-cog fa-2x opacity-75"></i>
@@ -103,6 +103,19 @@
                             </div>
                             <div class="align-self-center">
                                 <i class="fas fa-check-circle fa-2x opacity-75"></i>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+                <div class="col-md-3">
+                    <div class="stat-card bg-danger">
+                        <div class="d-flex justify-content-between">
+                            <div>
+                                <div class="stat-number">{{ stats.unresolved_tickets }}</div>
+                                <div>Unresolved</div>
+                            </div>
+                            <div class="align-self-center">
+                                <i class="fas fa-times-circle fa-2x text-danger opacity-75"></i>
                             </div>
                         </div>
                     </div>
@@ -126,7 +139,6 @@
                                             <tr>
                                                 <th>ID</th>
                                                 <th>Title</th>
-                                                <th>Category</th>
                                                 <th>Priority</th>
                                                 <th>Status</th>
                                                 <th>Created</th>
@@ -138,9 +150,6 @@
                                                 <tr class="priority-{{ ticket.priority }}">
                                                     <td><strong>#{{ ticket.id }}</strong></td>
                                                     <td>{{ ticket.title|truncatechars:50 }}</td>
-                                                    <td>
-                                                        <span class="badge bg-secondary">{{ ticket.category.name }}</span>
-                                                    </td>
                                                     <td>
                                                         <span class="badge 
                                                             {% if ticket.priority == 'urgent' %}bg-danger
